@@ -1,0 +1,60 @@
+version: 0.2
+
+env:
+  variables:
+    THU_MUC: cau2-cloudformation
+
+phases:
+  install:
+    runtime-versions:
+      python: "3.12"
+    commands:
+      - pip install --quiet --upgrade "cfn-lint>=1,<2" "taskcat==0.9.58" "setuptools<81"
+      - cfn-lint --version
+      - taskcat --version
+
+  pre_build:
+    commands:
+      - cd "$CODEBUILD_SRC_DIR/$THU_MUC"
+      - echo "== Buoc 1 - cfn-lint kiem tra cu phap va thuc hanh tot =="
+      - cfn-lint templates/main.yaml templates/modules/*.yaml pipeline/pipeline.yaml
+
+  build:
+    commands:
+      - cd "$CODEBUILD_SRC_DIR/$THU_MUC"
+      - mkdir -p build
+      - echo "== Buoc 2 - dong goi nested stack len S3 =="
+      - >-
+        aws cloudformation package
+        --template-file templates/main.yaml
+        --s3-bucket "$ARTIFACT_BUCKET"
+        --s3-prefix nested-templates
+        --output-template-file build/main.packaged.yaml
+      - |
+        if [ "$CHAY_TASKCAT" = "true" ]; then
+          if [ -n "$TEN_KEY_PAIR" ]; then
+            sed -i \
+              -e "s|^\( *KeyName:\).*|\1 $TEN_KEY_PAIR|" \
+              -e "s|^\( *LambdaRoleName:\).*|\1 $TEN_ROLE_LAMBDA|" \
+              -e "s|^\( *IamInstanceProfile:\).*|\1 \"\"|" \
+              .taskcat.yml
+            echo "Tham so taskcat cho tai khoan nay:"
+            cat .taskcat.yml
+          fi
+          echo "== Buoc 3 - taskcat tao stack that trong us-east-1, kiem tra roi xoa =="
+          taskcat test run --minimal-output
+        else
+          echo "Bo qua taskcat vi CHAY_TASKCAT=$CHAY_TASKCAT"
+        fi
+
+  post_build:
+    commands:
+      - cd "$CODEBUILD_SRC_DIR/$THU_MUC"
+      - test -f build/main.packaged.yaml
+      - echo "Template da dong goi - build/main.packaged.yaml"
+
+artifacts:
+  base-directory: cau2-cloudformation
+  files:
+    - build/main.packaged.yaml
+    - taskcat_outputs/**/*

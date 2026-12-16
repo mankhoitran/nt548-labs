@@ -1,0 +1,488 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  NT548 BTTH02 Cau 2 - CodeCommit (hoac S3) + CodeBuild (cfn-lint, Taskcat) + CodePipeline
+  tu dong kiem tra va trien khai ha tang CloudFormation cua Bai thuc hanh 01.
+  Stack tu tao IAM role cho CodeBuild, CodePipeline, CloudFormation, EventBridge va Lambda.
+
+Parameters:
+  TenRepo:
+    Type: String
+    Description: Ten repo CodeCommit chua ma nguon
+    Default: nt548-lab02
+  NhanhNguon:
+    Type: String
+    Description: Nhanh kich hoat pipeline (khi nguon la CodeCommit)
+    Default: main
+  LoaiNguon:
+    Type: String
+    Description: CodeCommit = lay ma nguon tu repo CodeCommit; S3 = lay file zip ma nguon trong bucket artifact
+    AllowedValues:
+      - CodeCommit
+      - S3
+    Default: CodeCommit
+  KhoaNguonS3:
+    Type: String
+    Description: Duong dan file zip ma nguon trong bucket artifact (khi nguon la S3)
+    Default: nguon/nt548-lab02.zip
+  TenStackHaTang:
+    Type: String
+    Description: Ten stack ha tang ma pipeline trien khai
+    Default: nt548-lab02-cfn
+  MyIpCidr:
+    Type: String
+    Description: IP duoc phep SSH vao bastion, dang x.x.x.x/32
+    AllowedPattern: ^(\d{1,3}\.){3}\d{1,3}/\d{1,2}$
+    ConstraintDescription: Phai la CIDR hop le, vi du 113.161.45.20/32
+  TenKeyPair:
+    Type: AWS::EC2::KeyPair::KeyName
+    Description: Key pair EC2 dung cho bastion va may private
+  ChayTaskcat:
+    Type: String
+    Description: true = CodeBuild chay taskcat (tao stack that de kiem thu roi xoa)
+    AllowedValues:
+      - "true"
+      - "false"
+    Default: "true"
+  TuDongKichHoat:
+    Type: String
+    Description: true = tao EventBridge rule de pipeline tu chay khi co commit moi
+    AllowedValues:
+      - "true"
+      - "false"
+    Default: "true"
+
+Rules:
+  KhongMoSshChoCaInternet:
+    Assertions:
+      - Assert: !Not [!Equals [!Ref MyIpCidr, 0.0.0.0/0]]
+        AssertDescription: MyIpCidr khong duoc la 0.0.0.0/0
+
+Conditions:
+  CoTuDongKichHoat: !Equals [!Ref TuDongKichHoat, "true"]
+  NguonCodeCommit: !Equals [!Ref LoaiNguon, CodeCommit]
+  NguonS3: !Equals [!Ref LoaiNguon, S3]
+  TuDongTuCodeCommit: !And [!Condition CoTuDongKichHoat, !Condition NguonCodeCommit]
+  TuDongTuS3: !And [!Condition CoTuDongKichHoat, !Condition NguonS3]
+
+Resources:
+  KhoMaNguon:
+    Type: AWS::CodeCommit::Repository
+    Condition: NguonCodeCommit
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      RepositoryName: !Ref TenRepo
+      RepositoryDescription: NT548 BTTH02 - ma nguon cho CodePipeline
+
+  BucketArtifact:
+    Type: AWS::S3::Bucket
+    Properties:
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      NotificationConfiguration:
+        EventBridgeConfiguration:
+          EventBridgeEnabled: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: xoa-artifact-cu
+            Status: Enabled
+            ExpirationInDays: 30
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 7
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 1
+      Tags:
+        - Key: Name
+          Value: !Sub ${AWS::StackName}-artifact
+
+  ChinhSachBucketArtifact:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref BucketArtifact
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: ChiChoPhepHttps
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource:
+              - !GetAtt BucketArtifact.Arn
+              - !Sub ${BucketArtifact.Arn}/*
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  RoleLambdaKhoaSg:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: Lambda custom resource go het rule cua Default Security Group
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: khoa-default-sg
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: ec2:DescribeSecurityGroupRules
+                Resource: "*"
+              - Effect: Allow
+                Action:
+                  - ec2:RevokeSecurityGroupIngress
+                  - ec2:RevokeSecurityGroupEgress
+                Resource: !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/*
+
+  RoleCodeBuild:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: CodeBuild chay cfn-lint, package va taskcat (taskcat tao va xoa stack ha tang that)
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: codebuild.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/PowerUserAccess
+      Policies:
+        - PolicyName: chuyen-role-cho-lambda
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - iam:GetRole
+                  - iam:PassRole
+                Resource: !GetAtt RoleLambdaKhoaSg.Arn
+
+  RoleCloudFormation:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: Buoc TrienKhai cua pipeline dung role nay de tao hoac cap nhat stack ha tang
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: cloudformation.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/PowerUserAccess
+      Policies:
+        - PolicyName: chuyen-role-cho-lambda
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - iam:GetRole
+                  - iam:PassRole
+                Resource: !GetAtt RoleLambdaKhoaSg.Arn
+
+  ChinhSachCfnTuChuyenRole:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: chuyen-role-cho-nested-stack
+      Roles:
+        - !Ref RoleCloudFormation
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: NestedStackDungChungRoleDeploy
+            Effect: Allow
+            Action: iam:PassRole
+            Resource: !GetAtt RoleCloudFormation.Arn
+
+  RoleCodePipeline:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: CodePipeline lay ma nguon, goi CodeBuild va CloudFormation
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: codepipeline.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: dieu-phoi-pipeline
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: BucketArtifact
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:GetObjectVersion
+                  - s3:PutObject
+                  - s3:GetBucketVersioning
+                  - s3:GetBucketLocation
+                  - s3:ListBucket
+                Resource:
+                  - !GetAtt BucketArtifact.Arn
+                  - !Sub ${BucketArtifact.Arn}/*
+              - Sid: LayMaNguonCodeCommit
+                Effect: Allow
+                Action:
+                  - codecommit:GetBranch
+                  - codecommit:GetCommit
+                  - codecommit:GetRepository
+                  - codecommit:UploadArchive
+                  - codecommit:GetUploadArchiveStatus
+                  - codecommit:CancelUploadArchive
+                Resource: !Sub arn:${AWS::Partition}:codecommit:${AWS::Region}:${AWS::AccountId}:${TenRepo}
+              - Sid: ChayCodeBuild
+                Effect: Allow
+                Action:
+                  - codebuild:StartBuild
+                  - codebuild:BatchGetBuilds
+                Resource: !Sub arn:${AWS::Partition}:codebuild:${AWS::Region}:${AWS::AccountId}:project/${AWS::StackName}-kiem-tra
+              - Sid: TrienKhaiStack
+                Effect: Allow
+                Action:
+                  - cloudformation:CreateStack
+                  - cloudformation:UpdateStack
+                  - cloudformation:DeleteStack
+                  - cloudformation:DescribeStacks
+                  - cloudformation:DescribeStackEvents
+                  - cloudformation:CreateChangeSet
+                  - cloudformation:DescribeChangeSet
+                  - cloudformation:ExecuteChangeSet
+                  - cloudformation:DeleteChangeSet
+                Resource: !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${TenStackHaTang}/*
+              - Sid: KiemTraTemplate
+                Effect: Allow
+                Action: cloudformation:ValidateTemplate
+                Resource: "*"
+              - Sid: ChuyenRoleChoCloudFormation
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !GetAtt RoleCloudFormation.Arn
+
+  RoleEventBridge:
+    Type: AWS::IAM::Role
+    Condition: CoTuDongKichHoat
+    Properties:
+      Description: EventBridge chay pipeline khi co ma nguon moi
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: chay-pipeline
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: codepipeline:StartPipelineExecution
+                Resource: !Sub arn:${AWS::Partition}:codepipeline:${AWS::Region}:${AWS::AccountId}:${AWS::StackName}
+
+  NhatKyBuild:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /codebuild/${AWS::StackName}
+      RetentionInDays: 14
+
+  DuAnBuild:
+    Type: AWS::CodeBuild::Project
+    Properties:
+      Name: !Sub ${AWS::StackName}-kiem-tra
+      Description: cfn-lint, aws cloudformation package va taskcat cho ha tang Lab 1
+      ServiceRole: !GetAtt RoleCodeBuild.Arn
+      TimeoutInMinutes: 60
+      Artifacts:
+        Type: CODEPIPELINE
+      Source:
+        Type: CODEPIPELINE
+        BuildSpec: cau2-cloudformation/buildspec.yml
+      Environment:
+        Type: LINUX_CONTAINER
+        ComputeType: BUILD_GENERAL1_SMALL
+        Image: aws/codebuild/standard:7.0
+        EnvironmentVariables:
+          - Name: ARTIFACT_BUCKET
+            Value: !Ref BucketArtifact
+          - Name: CHAY_TASKCAT
+            Value: !Ref ChayTaskcat
+          - Name: TEN_KEY_PAIR
+            Value: !Ref TenKeyPair
+          - Name: TEN_ROLE_LAMBDA
+            Value: !Ref RoleLambdaKhoaSg
+      LogsConfig:
+        CloudWatchLogs:
+          Status: ENABLED
+          GroupName: !Ref NhatKyBuild
+
+  DuongOng:
+    Type: AWS::CodePipeline::Pipeline
+    DependsOn:
+      - ChinhSachBucketArtifact
+      - ChinhSachCfnTuChuyenRole
+    Properties:
+      Name: !Ref AWS::StackName
+      PipelineType: V2
+      RoleArn: !GetAtt RoleCodePipeline.Arn
+      ArtifactStore:
+        Type: S3
+        Location: !Ref BucketArtifact
+      Stages:
+        - Name: Nguon
+          Actions:
+            - !If
+              - NguonCodeCommit
+              - Name: CodeCommit
+                ActionTypeId:
+                  Category: Source
+                  Owner: AWS
+                  Provider: CodeCommit
+                  Version: "1"
+                Configuration:
+                  RepositoryName: !GetAtt KhoMaNguon.Name
+                  BranchName: !Ref NhanhNguon
+                  PollForSourceChanges: false
+                  OutputArtifactFormat: CODE_ZIP
+                OutputArtifacts:
+                  - Name: MaNguon
+              - Name: S3
+                ActionTypeId:
+                  Category: Source
+                  Owner: AWS
+                  Provider: S3
+                  Version: "1"
+                Configuration:
+                  S3Bucket: !Ref BucketArtifact
+                  S3ObjectKey: !Ref KhoaNguonS3
+                  PollForSourceChanges: false
+                OutputArtifacts:
+                  - Name: MaNguon
+        - Name: KiemTra
+          Actions:
+            - Name: CfnLintPackageTaskcat
+              ActionTypeId:
+                Category: Build
+                Owner: AWS
+                Provider: CodeBuild
+                Version: "1"
+              Configuration:
+                ProjectName: !Ref DuAnBuild
+              InputArtifacts:
+                - Name: MaNguon
+              OutputArtifacts:
+                - Name: KetQuaBuild
+        - Name: TrienKhai
+          Actions:
+            - Name: CloudFormation
+              ActionTypeId:
+                Category: Deploy
+                Owner: AWS
+                Provider: CloudFormation
+                Version: "1"
+              Configuration:
+                ActionMode: CREATE_UPDATE
+                StackName: !Ref TenStackHaTang
+                TemplatePath: KetQuaBuild::build/main.packaged.yaml
+                Capabilities: CAPABILITY_IAM,CAPABILITY_AUTO_EXPAND
+                RoleArn: !GetAtt RoleCloudFormation.Arn
+                ParameterOverrides: !Sub '{"MyIpCidr": "${MyIpCidr}", "TenDuAn": "${TenStackHaTang}", "KeyName": "${TenKeyPair}", "IamInstanceProfile": "", "LambdaRoleName": "${RoleLambdaKhoaSg}"}'
+              InputArtifacts:
+                - Name: KetQuaBuild
+
+  QuyTacKichHoat:
+    Type: AWS::Events::Rule
+    Condition: TuDongTuCodeCommit
+    Properties:
+      Description: Chay pipeline khi co commit moi tren nhanh nguon cua CodeCommit
+      EventPattern:
+        source:
+          - aws.codecommit
+        detail-type:
+          - CodeCommit Repository State Change
+        resources:
+          - !GetAtt KhoMaNguon.Arn
+        detail:
+          event:
+            - referenceCreated
+            - referenceUpdated
+          referenceType:
+            - branch
+          referenceName:
+            - !Ref NhanhNguon
+      Targets:
+        - Id: kich-hoat-pipeline
+          Arn: !Sub arn:${AWS::Partition}:codepipeline:${AWS::Region}:${AWS::AccountId}:${DuongOng}
+          RoleArn: !GetAtt RoleEventBridge.Arn
+
+  QuyTacKichHoatS3:
+    Type: AWS::Events::Rule
+    Condition: TuDongTuS3
+    Properties:
+      Description: Chay pipeline khi co file zip ma nguon moi trong bucket artifact
+      EventPattern:
+        source:
+          - aws.s3
+        detail-type:
+          - Object Created
+        detail:
+          bucket:
+            name:
+              - !Ref BucketArtifact
+          object:
+            key:
+              - !Ref KhoaNguonS3
+      Targets:
+        - Id: kich-hoat-pipeline
+          Arn: !Sub arn:${AWS::Partition}:codepipeline:${AWS::Region}:${AWS::AccountId}:${DuongOng}
+          RoleArn: !GetAtt RoleEventBridge.Arn
+
+Outputs:
+  LoaiNguon:
+    Description: Nguon ma pipeline dang dung (CodeCommit hoac S3)
+    Value: !Ref LoaiNguon
+  TenRepo:
+    Condition: NguonCodeCommit
+    Description: Ten repo CodeCommit
+    Value: !GetAtt KhoMaNguon.Name
+  CloneUrlHttp:
+    Condition: NguonCodeCommit
+    Description: Dia chi HTTPS de push ma nguon len CodeCommit
+    Value: !GetAtt KhoMaNguon.CloneUrlHttp
+  KhoaNguonS3:
+    Condition: NguonS3
+    Description: Duong dan file zip ma nguon trong bucket artifact
+    Value: !Ref KhoaNguonS3
+  TenPipeline:
+    Description: Ten CodePipeline
+    Value: !Ref DuongOng
+  DuAnCodeBuild:
+    Description: Ten du an CodeBuild
+    Value: !Ref DuAnBuild
+  BucketArtifact:
+    Description: S3 bucket chua artifact cua pipeline
+    Value: !Ref BucketArtifact
+  TenStackHaTang:
+    Description: Stack ha tang ma pipeline trien khai
+    Value: !Ref TenStackHaTang

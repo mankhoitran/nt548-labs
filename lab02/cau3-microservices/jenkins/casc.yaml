@@ -1,0 +1,60 @@
+jenkins:
+  systemMessage: "NT548 BTTH02 - Cau 3: CI/CD cho microservices voi Jenkins, SonarQube, Trivy, Docker va Kubernetes (k3s)"
+  numExecutors: 2
+  mode: NORMAL
+  securityRealm:
+    local:
+      allowsSignup: false
+      users:
+        - id: "admin"
+          password: "${JENKINS_ADMIN_PASSWORD}"
+  authorizationStrategy:
+    loggedInUsersCanDoAnything:
+      allowAnonymousRead: false
+
+security:
+  globalJobDslSecurityConfiguration:
+    useScriptSecurity: false
+
+unclassified:
+  location:
+    url: "${JENKINS_URL}"
+
+credentials:
+  system:
+    domainCredentials:
+      - credentials:
+          - string:
+              scope: GLOBAL
+              id: "sonar-token"
+              description: "Token de Jenkins gui ket qua phan tich len SonarQube"
+              secret: "${SONAR_TOKEN}"
+
+jobs:
+  - script: |
+      pipelineJob('nt548-microservices') {
+        description('CI/CD cho 3 microservices: unit test, SonarQube, build Docker, Trivy, deploy len k3s, kiem thu sau trien khai')
+        properties {
+          pipelineTriggers {
+            triggers {
+              pollSCM {
+                scmpoll_spec('H/2 * * * *')
+              }
+            }
+          }
+        }
+        definition {
+          cpsScm {
+            scm {
+              git {
+                remote {
+                  url('${REPO_URL}')
+                }
+                branch('*/main')
+              }
+            }
+            scriptPath('cau3-microservices/Jenkinsfile')
+            lightweight(true)
+          }
+        }
+      }

@@ -1,0 +1,84 @@
+name: Chuan bi Terraform tren AWS Learner Lab
+description: Cai Terraform, nap khoa AWS tam thoi cua Learner Lab, tao S3 backend neu chua co va chay terraform init
+
+inputs:
+  terraform-version:
+    description: Phien ban Terraform
+    required: true
+  aws-access-key-id:
+    description: AWS access key id (lay tu AWS Details cua Learner Lab)
+    required: true
+  aws-secret-access-key:
+    description: AWS secret access key
+    required: true
+  aws-session-token:
+    description: AWS session token
+    required: true
+  aws-region:
+    description: Region AWS
+    default: us-east-1
+  thu-muc:
+    description: Thu muc chua ma Terraform
+    default: cau1-terraform
+  state-key:
+    description: Duong dan file state trong bucket
+    default: cau1/terraform.tfstate
+  dung-backend:
+    description: "true = init voi S3 backend, false = init -backend=false"
+    default: "true"
+  ten-du-an-flow-log:
+    description: Tien to bucket Flow Logs can tao truoc (Learner Lab khong cho Terraform tao S3 bucket)
+    default: nt548-lab02-tf
+
+runs:
+  using: composite
+  steps:
+    - name: Cai Terraform
+      uses: hashicorp/setup-terraform@v4
+      with:
+        terraform_version: ${{ inputs.terraform-version }}
+        terraform_wrapper: false
+
+    - name: Nap khoa AWS tam thoi
+      uses: aws-actions/configure-aws-credentials@v6
+      with:
+        aws-access-key-id: ${{ inputs.aws-access-key-id }}
+        aws-secret-access-key: ${{ inputs.aws-secret-access-key }}
+        aws-session-token: ${{ inputs.aws-session-token }}
+        aws-region: ${{ inputs.aws-region }}
+
+    - name: Kiem tra khoa AWS con han
+      shell: bash
+      run: |
+        if ! aws sts get-caller-identity --query Arn --output text; then
+          echo "::error::Khoa AWS het han hoac sai. Bam Start Lab, roi chay scripts/cap_nhat_secret_aws.ps1 de cap nhat GitHub Secrets."
+          exit 1
+        fi
+
+    - name: Tao bucket Flow Logs neu chua co
+      shell: bash
+      env:
+        AWS_REGION: ${{ inputs.aws-region }}
+      run: bash "${{ github.workspace }}/${{ inputs.thu-muc }}/scripts/chuan_bi_bucket_flow_log.sh" "${{ inputs.ten-du-an-flow-log }}"
+
+    - name: Tao S3 backend neu chua co
+      if: inputs.dung-backend == 'true'
+      shell: bash
+      env:
+        AWS_REGION: ${{ inputs.aws-region }}
+      run: bash "${{ github.workspace }}/${{ inputs.thu-muc }}/scripts/chuan_bi_backend.sh"
+
+    - name: terraform init
+      shell: bash
+      working-directory: ${{ inputs.thu-muc }}
+      run: |
+        if [ "${{ inputs.dung-backend }}" = "true" ]; then
+          terraform init \
+            -backend-config="bucket=${BUCKET_STATE}" \
+            -backend-config="key=${{ inputs.state-key }}" \
+            -backend-config="region=${{ inputs.aws-region }}" \
+            -backend-config="use_lockfile=true" \
+            -backend-config="encrypt=true"
+        else
+          terraform init -backend=false
+        fi

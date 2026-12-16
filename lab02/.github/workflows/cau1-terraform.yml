@@ -1,0 +1,215 @@
+name: "Cau 1 - Terraform + Checkov"
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "cau1-terraform/**"
+      - ".github/workflows/cau1-terraform.yml"
+      - ".github/actions/chuan-bi-terraform/**"
+  pull_request:
+    branches: [main]
+    paths:
+      - "cau1-terraform/**"
+      - ".github/workflows/cau1-terraform.yml"
+      - ".github/actions/chuan-bi-terraform/**"
+  workflow_dispatch:
+    inputs:
+      hanh_dong:
+        description: "Viec can chay"
+        type: choice
+        options:
+          - plan
+          - apply
+          - test
+          - destroy
+        default: plan
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cau1-terraform
+  cancel-in-progress: false
+
+env:
+  TF_VERSION: "1.17.3"
+  AWS_REGION: us-east-1
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+
+defaults:
+  run:
+    shell: bash
+    working-directory: cau1-terraform
+
+jobs:
+  kiem_tra:
+    name: Kiem tra ma nguon (fmt, validate, Checkov)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: terraform fmt
+        run: terraform fmt -check -recursive -diff
+
+      - name: terraform init (khong dung backend)
+        run: terraform init -backend=false
+
+      - name: terraform validate
+        run: terraform validate
+
+      - name: Quet bao mat va tuan thu bang Checkov
+        uses: bridgecrewio/checkov-action@v12
+        with:
+          directory: cau1-terraform
+          framework: terraform
+          output_format: cli,sarif
+          output_file_path: console,checkov.sarif
+          soft_fail: false
+          download_external_modules: false
+
+      - name: Dua ket qua Checkov len tab Security
+        if: always() && hashFiles('checkov.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: checkov.sarif
+          category: checkov-terraform
+
+  ke_hoach:
+    name: terraform plan
+    needs: kiem_tra
+    if: >-
+      (github.event_name == 'pull_request' && vars.TU_DONG_TRIEN_KHAI == 'true') ||
+      (github.event_name == 'workflow_dispatch' && inputs.hanh_dong == 'plan')
+    runs-on: ubuntu-latest
+    env:
+      TF_VAR_my_ip_cidr: ${{ secrets.MY_IP_CIDR }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/chuan-bi-terraform
+        with:
+          terraform-version: ${{ env.TF_VERSION }}
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+
+      - name: terraform plan
+        run: |
+          terraform plan -no-color -out=tfplan | tee plan.txt
+          {
+            echo "### terraform plan"
+            echo '```'
+            grep -E "^Plan:|^No changes" plan.txt || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  trien_khai:
+    name: terraform apply + kiem tra sau trien khai
+    needs: kiem_tra
+    if: >-
+      (github.event_name == 'push' && vars.TU_DONG_TRIEN_KHAI == 'true') ||
+      (github.event_name == 'workflow_dispatch' && inputs.hanh_dong == 'apply')
+    runs-on: ubuntu-latest
+    env:
+      TF_VAR_my_ip_cidr: ${{ secrets.MY_IP_CIDR }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/chuan-bi-terraform
+        with:
+          terraform-version: ${{ env.TF_VERSION }}
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+
+      - name: terraform plan
+        run: terraform plan -no-color -out=tfplan
+
+      - name: terraform apply
+        run: terraform apply -no-color -auto-approve tfplan
+
+      - name: Kiem tra ha tang sau trien khai (TC01-TC11, TC14)
+        run: bash scripts/kiem_tra_sau_trien_khai.sh
+
+      - name: Ghi output vao Summary
+        if: always()
+        run: |
+          {
+            echo "### Output"
+            echo '```'
+            terraform output -no-color | grep -v -E "^(ssh_config|Host|  |EOT|$)" || true
+            echo '```'
+            echo "Nho chay workflow voi hanh_dong = destroy sau khi kiem tra xong de khong ton credit NAT Gateway."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  kiem_thu:
+    name: terraform test (tao tai nguyen that roi tu xoa)
+    needs: kiem_tra
+    if: github.event_name == 'workflow_dispatch' && inputs.hanh_dong == 'test'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/chuan-bi-terraform
+        with:
+          terraform-version: ${{ env.TF_VERSION }}
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          dung-backend: "false"
+          ten-du-an-flow-log: nt548-test
+
+      - name: terraform test
+        run: |
+          terraform test -no-color | tee test.txt
+          {
+            echo "### terraform test"
+            echo '```'
+            grep -E "run \"|tftest.hcl\.\.\. (pass|fail)|^Success|^Failure" test.txt || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Xoa bucket Flow Logs dung cho test
+        if: always()
+        run: bash scripts/xoa_bucket_flow_log.sh nt548-test
+
+  huy:
+    name: terraform destroy
+    if: github.event_name == 'workflow_dispatch' && inputs.hanh_dong == 'destroy'
+    runs-on: ubuntu-latest
+    env:
+      TF_VAR_my_ip_cidr: ${{ secrets.MY_IP_CIDR }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/chuan-bi-terraform
+        with:
+          terraform-version: ${{ env.TF_VERSION }}
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+
+      - name: terraform destroy
+        run: |
+          terraform destroy -no-color -auto-approve | tee destroy.txt
+          {
+            echo "### terraform destroy"
+            echo '```'
+            grep -E "^Destroy complete" destroy.txt || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Xoa bucket Flow Logs
+        run: bash scripts/xoa_bucket_flow_log.sh nt548-lab02-tf

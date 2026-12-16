@@ -1,0 +1,165 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  NT548 BTTH02 Cau 2 - Stack goc: goi 5 nested stack (vpc, nat-gateway, route-tables,
+  security-groups, ec2) de dung cung kien truc voi ban Terraform.
+
+Metadata:
+  cfn-lint:
+    config:
+      ignore_checks:
+        - W3002
+
+Parameters:
+  TenDuAn:
+    Type: String
+    Description: Tien to dat ten cho moi tai nguyen
+    Default: nt548-lab02-cfn
+  VpcCidr:
+    Type: String
+    Description: Dai dia chi cua VPC
+    Default: 10.0.0.0/16
+  PublicSubnetCidr:
+    Type: String
+    Description: Dai dia chi cua public subnet
+    Default: 10.0.1.0/24
+  PrivateSubnetCidr:
+    Type: String
+    Description: Dai dia chi cua private subnet
+    Default: 10.0.2.0/24
+  AvailabilityZone:
+    Type: AWS::EC2::AvailabilityZone::Name
+    Description: Availability Zone dat ca hai subnet
+    Default: us-east-1a
+  MyIpCidr:
+    Type: String
+    Description: IP duoc phep SSH vao bastion, dang x.x.x.x/32
+    AllowedPattern: ^(\d{1,3}\.){3}\d{1,3}/\d{1,2}$
+  InstanceType:
+    Type: String
+    Description: Loai may EC2
+    Default: t3.micro
+  KeyName:
+    Type: AWS::EC2::KeyPair::KeyName
+    Description: Key pair dung de SSH
+    Default: vockey
+  IamInstanceProfile:
+    Type: String
+    Description: Instance profile gan cho EC2, de trong neu khong dung
+    Default: LabInstanceProfile
+  KhoaDefaultSg:
+    Type: String
+    Description: true = go het rule cua Default Security Group
+    AllowedValues:
+      - "true"
+      - "false"
+    Default: "true"
+  LambdaRoleName:
+    Type: String
+    Description: IAM role co san cho Lambda khoa Default SG
+    Default: LabRole
+
+Resources:
+  VpcStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: ./modules/vpc.yaml
+      Parameters:
+        TenDuAn: !Ref TenDuAn
+        VpcCidr: !Ref VpcCidr
+        PublicSubnetCidr: !Ref PublicSubnetCidr
+        PrivateSubnetCidr: !Ref PrivateSubnetCidr
+        AvailabilityZone: !Ref AvailabilityZone
+        KhoaDefaultSg: !Ref KhoaDefaultSg
+        LambdaRoleName: !Ref LambdaRoleName
+
+  NatGatewayStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: ./modules/nat-gateway.yaml
+      Parameters:
+        TenDuAn: !Ref TenDuAn
+        PublicSubnetId: !GetAtt VpcStack.Outputs.PublicSubnetId
+
+  RouteTablesStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: ./modules/route-tables.yaml
+      Parameters:
+        TenDuAn: !Ref TenDuAn
+        VpcId: !GetAtt VpcStack.Outputs.VpcId
+        InternetGatewayId: !GetAtt VpcStack.Outputs.InternetGatewayId
+        NatGatewayId: !GetAtt NatGatewayStack.Outputs.NatGatewayId
+        PublicSubnetId: !GetAtt VpcStack.Outputs.PublicSubnetId
+        PrivateSubnetId: !GetAtt VpcStack.Outputs.PrivateSubnetId
+
+  SecurityGroupsStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: ./modules/security-groups.yaml
+      Parameters:
+        TenDuAn: !Ref TenDuAn
+        VpcId: !GetAtt VpcStack.Outputs.VpcId
+        PrivateSubnetCidr: !Ref PrivateSubnetCidr
+        MyIpCidr: !Ref MyIpCidr
+
+  Ec2Stack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: RouteTablesStack
+    Properties:
+      TemplateURL: ./modules/ec2.yaml
+      Parameters:
+        TenDuAn: !Ref TenDuAn
+        InstanceType: !Ref InstanceType
+        KeyName: !Ref KeyName
+        IamInstanceProfile: !Ref IamInstanceProfile
+        PublicSubnetId: !GetAtt VpcStack.Outputs.PublicSubnetId
+        PrivateSubnetId: !GetAtt VpcStack.Outputs.PrivateSubnetId
+        PublicSgId: !GetAtt SecurityGroupsStack.Outputs.PublicSgId
+        PrivateSgId: !GetAtt SecurityGroupsStack.Outputs.PrivateSgId
+
+Outputs:
+  VpcId:
+    Description: ID cua VPC
+    Value: !GetAtt VpcStack.Outputs.VpcId
+  PublicSubnetId:
+    Description: ID cua public subnet
+    Value: !GetAtt VpcStack.Outputs.PublicSubnetId
+  PrivateSubnetId:
+    Description: ID cua private subnet
+    Value: !GetAtt VpcStack.Outputs.PrivateSubnetId
+  InternetGatewayId:
+    Description: ID cua Internet Gateway
+    Value: !GetAtt VpcStack.Outputs.InternetGatewayId
+  DefaultSgId:
+    Description: ID cua Default Security Group cua VPC
+    Value: !GetAtt VpcStack.Outputs.DefaultSgId
+  NatGatewayId:
+    Description: ID cua NAT Gateway
+    Value: !GetAtt NatGatewayStack.Outputs.NatGatewayId
+  NatPublicIp:
+    Description: IP public cua NAT Gateway
+    Value: !GetAtt NatGatewayStack.Outputs.NatPublicIp
+  PublicRouteTableId:
+    Description: ID cua public route table
+    Value: !GetAtt RouteTablesStack.Outputs.PublicRouteTableId
+  PrivateRouteTableId:
+    Description: ID cua private route table
+    Value: !GetAtt RouteTablesStack.Outputs.PrivateRouteTableId
+  PublicSgId:
+    Description: ID cua Security Group cho bastion
+    Value: !GetAtt SecurityGroupsStack.Outputs.PublicSgId
+  PrivateSgId:
+    Description: ID cua Security Group cho may private
+    Value: !GetAtt SecurityGroupsStack.Outputs.PrivateSgId
+  BastionId:
+    Description: ID cua may bastion
+    Value: !GetAtt Ec2Stack.Outputs.BastionId
+  BastionPublicIp:
+    Description: IP public cua bastion
+    Value: !GetAtt Ec2Stack.Outputs.BastionPublicIp
+  PrivateInstanceId:
+    Description: ID cua may private
+    Value: !GetAtt Ec2Stack.Outputs.PrivateInstanceId
+  PrivateIp:
+    Description: IP noi bo cua may private
+    Value: !GetAtt Ec2Stack.Outputs.PrivateIp

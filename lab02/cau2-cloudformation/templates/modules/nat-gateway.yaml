@@ -1,0 +1,36 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: NT548 BTTH02 Cau 2 - Module NAT Gateway (Elastic IP + NAT Gateway dat trong public subnet).
+
+Parameters:
+  TenDuAn:
+    Type: String
+    Description: Tien to dat ten cho tai nguyen
+  PublicSubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: ID cua public subnet dat NAT Gateway
+
+Resources:
+  NatEip:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      Tags:
+        - Key: Name
+          Value: !Sub ${TenDuAn}-nat-eip
+
+  NatGateway:
+    Type: AWS::EC2::NatGateway
+    Properties:
+      AllocationId: !GetAtt NatEip.AllocationId
+      SubnetId: !Ref PublicSubnetId
+      Tags:
+        - Key: Name
+          Value: !Sub ${TenDuAn}-nat
+
+Outputs:
+  NatGatewayId:
+    Description: ID cua NAT Gateway
+    Value: !Ref NatGateway
+  NatPublicIp:
+    Description: IP public ma private subnet dung de ra Internet
+    Value: !GetAtt NatEip.PublicIp
