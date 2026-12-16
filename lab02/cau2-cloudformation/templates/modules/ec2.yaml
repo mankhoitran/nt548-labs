@@ -1,0 +1,108 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  NT548 BTTH02 Cau 2 - Module EC2: bastion o public subnet (co IP public) va may private
+  o private subnet (khong co IP public). Ca hai bat buoc IMDSv2 va ma hoa o dia.
+
+Parameters:
+  TenDuAn:
+    Type: String
+    Description: Tien to dat ten cho tai nguyen
+  InstanceType:
+    Type: String
+    Description: Loai may EC2
+    Default: t3.micro
+  KeyName:
+    Type: AWS::EC2::KeyPair::KeyName
+    Description: Key pair dung de SSH (Learner Lab dung vockey)
+  IamInstanceProfile:
+    Type: String
+    Description: Instance profile gan cho EC2 (Learner Lab co san LabInstanceProfile), de trong neu khong dung
+    Default: ""
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Description: AMI Amazon Linux 2023 moi nhat, lay tu SSM Parameter Store
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+  PublicSubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: ID cua public subnet dat bastion
+  PrivateSubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: ID cua private subnet dat may private
+  PublicSgId:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: ID cua Security Group cho bastion
+  PrivateSgId:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: ID cua Security Group cho may private
+
+Conditions:
+  CoInstanceProfile: !Not [!Equals [!Ref IamInstanceProfile, ""]]
+
+Resources:
+  BastionInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref LatestAmiId
+      InstanceType: !Ref InstanceType
+      KeyName: !Ref KeyName
+      IamInstanceProfile: !If [CoInstanceProfile, !Ref IamInstanceProfile, !Ref AWS::NoValue]
+      NetworkInterfaces:
+        - DeviceIndex: "0"
+          SubnetId: !Ref PublicSubnetId
+          GroupSet:
+            - !Ref PublicSgId
+          AssociatePublicIpAddress: true
+      MetadataOptions:
+        HttpEndpoint: enabled
+        HttpTokens: required
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeType: gp3
+            VolumeSize: 8
+            Encrypted: true
+            DeleteOnTermination: true
+      Tags:
+        - Key: Name
+          Value: !Sub ${TenDuAn}-bastion
+
+  PrivateInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref LatestAmiId
+      InstanceType: !Ref InstanceType
+      KeyName: !Ref KeyName
+      IamInstanceProfile: !If [CoInstanceProfile, !Ref IamInstanceProfile, !Ref AWS::NoValue]
+      NetworkInterfaces:
+        - DeviceIndex: "0"
+          SubnetId: !Ref PrivateSubnetId
+          GroupSet:
+            - !Ref PrivateSgId
+          AssociatePublicIpAddress: false
+      MetadataOptions:
+        HttpEndpoint: enabled
+        HttpTokens: required
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeType: gp3
+            VolumeSize: 8
+            Encrypted: true
+            DeleteOnTermination: true
+      Tags:
+        - Key: Name
+          Value: !Sub ${TenDuAn}-private
+
+Outputs:
+  BastionId:
+    Description: ID cua may bastion
+    Value: !Ref BastionInstance
+  BastionPublicIp:
+    Description: IP public cua bastion
+    Value: !GetAtt BastionInstance.PublicIp
+  PrivateInstanceId:
+    Description: ID cua may private
+    Value: !Ref PrivateInstance
+  PrivateIp:
+    Description: IP noi bo cua may private
+    Value: !GetAtt PrivateInstance.PrivateIp

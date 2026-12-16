@@ -1,0 +1,75 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  NT548 BTTH02 Cau 2 - Module Route Tables: public route table di qua Internet Gateway,
+  private route table di qua NAT Gateway.
+
+Parameters:
+  TenDuAn:
+    Type: String
+    Description: Tien to dat ten cho tai nguyen
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: ID cua VPC
+  InternetGatewayId:
+    Type: String
+    Description: ID cua Internet Gateway
+  NatGatewayId:
+    Type: String
+    Description: ID cua NAT Gateway
+  PublicSubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: ID cua public subnet
+  PrivateSubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: ID cua private subnet
+
+Resources:
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VpcId
+      Tags:
+        - Key: Name
+          Value: !Sub ${TenDuAn}-public-rt
+
+  PublicRouteRaInternet:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGatewayId
+
+  PublicSubnetAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetId
+      RouteTableId: !Ref PublicRouteTable
+
+  PrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VpcId
+      Tags:
+        - Key: Name
+          Value: !Sub ${TenDuAn}-private-rt
+
+  PrivateRouteQuaNat:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !Ref NatGatewayId
+
+  PrivateSubnetAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetId
+      RouteTableId: !Ref PrivateRouteTable
+
+Outputs:
+  PublicRouteTableId:
+    Description: ID cua public route table
+    Value: !Ref PublicRouteTable
+  PrivateRouteTableId:
+    Description: ID cua private route table
+    Value: !Ref PrivateRouteTable

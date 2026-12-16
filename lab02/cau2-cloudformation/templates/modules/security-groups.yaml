@@ -1,0 +1,93 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  NT548 BTTH02 Cau 2 - Module Security Groups: bastion chi nhan SSH tu IP quan tri,
+  may private chi nhan SSH tu Security Group cua bastion.
+
+Parameters:
+  TenDuAn:
+    Type: String
+    Description: Tien to dat ten cho tai nguyen
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: ID cua VPC
+  PrivateSubnetCidr:
+    Type: String
+    Description: Dai dia chi private subnet (bastion chi duoc SSH toi dai nay)
+    AllowedPattern: ^(\d{1,3}\.){3}\d{1,3}/\d{1,2}$
+  MyIpCidr:
+    Type: String
+    Description: IP duoc phep SSH vao bastion, dang x.x.x.x/32
+    AllowedPattern: ^(\d{1,3}\.){3}\d{1,3}/\d{1,2}$
+    ConstraintDescription: Phai la CIDR hop le, vi du 113.161.45.20/32
+
+Rules:
+  KhongMoSshChoCaInternet:
+    Assertions:
+      - Assert: !Not [!Equals [!Ref MyIpCidr, 0.0.0.0/0]]
+        AssertDescription: MyIpCidr khong duoc la 0.0.0.0/0 (mo SSH cho ca Internet)
+
+Resources:
+  PublicSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Bastion - chi nhan SSH tu IP cua nguoi quan tri
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - Description: SSH tu IP cua nguoi quan tri
+          IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: !Ref MyIpCidr
+      SecurityGroupEgress:
+        - Description: SSH tu bastion toi private subnet
+          IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: !Ref PrivateSubnetCidr
+        - Description: HTTPS ra Internet de cap nhat goi
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+        - Description: HTTP ra Internet de cap nhat goi
+          IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: !Sub ${TenDuAn}-public-sg
+
+  PrivateSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: May private - chi nhan SSH tu Security Group cua bastion
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - Description: SSH chi tu Security Group cua bastion
+          IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          SourceSecurityGroupId: !Ref PublicSecurityGroup
+      SecurityGroupEgress:
+        - Description: HTTPS ra Internet qua NAT Gateway
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+        - Description: HTTP ra Internet qua NAT Gateway
+          IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: !Sub ${TenDuAn}-private-sg
+
+Outputs:
+  PublicSgId:
+    Description: ID cua Security Group cho bastion
+    Value: !Ref PublicSecurityGroup
+  PrivateSgId:
+    Description: ID cua Security Group cho may private
+    Value: !Ref PrivateSecurityGroup

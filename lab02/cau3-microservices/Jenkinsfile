@@ -1,0 +1,139 @@
+pipeline {
+    agent any
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+        buildDiscarder(logRotator(numToKeepStr: '20'))
+        timeout(time: 45, unit: 'MINUTES')
+    }
+
+    environment {
+        THU_MUC = 'cau3-microservices'
+        SCRIPTS = 'cau3-microservices/jenkins/scripts'
+        REGISTRY = 'localhost:5000'
+        NAMESPACE = 'nt548'
+        APP_URL = 'http://localhost:30080'
+        SONAR_HOST_URL = 'http://localhost:9000'
+        PYTHON_IMAGE = 'python:3.12-slim'
+        SCANNER_IMAGE = 'sonarsource/sonar-scanner-cli:12.5'
+        TRIVY_IMAGE = 'aquasec/trivy:0.77.0'
+    }
+
+    stages {
+        stage('Chuan bi') {
+            steps {
+                script {
+                    env.TAG = "${env.BUILD_NUMBER}-${env.GIT_COMMIT.take(7)}"
+                    currentBuild.displayName = "#${env.BUILD_NUMBER} (${env.GIT_COMMIT.take(7)})"
+                }
+                sh '''
+                    echo "Tag image cho lan build nay: $TAG"
+                    docker version --format 'Docker server {{.Server.Version}}'
+                    kubectl version --client
+                    kubectl get nodes -o wide
+                '''
+            }
+        }
+
+        stage('Unit test') {
+            parallel {
+                stage('san-pham') {
+                    steps {
+                        sh 'bash "$SCRIPTS/chay_unit_test.sh" san-pham'
+                    }
+                }
+                stage('don-hang') {
+                    steps {
+                        sh 'bash "$SCRIPTS/chay_unit_test.sh" don-hang'
+                    }
+                }
+            }
+            post {
+                always {
+                    junit testResults: 'cau3-microservices/services/*/ket-qua-test.xml', allowEmptyResults: false
+                }
+            }
+        }
+
+        stage('SonarQube + Quality Gate') {
+            steps {
+                withCredentials([string(credentialsId: 'sonar-token', variable: 'SONAR_TOKEN')]) {
+                    sh '''
+                        docker run --rm --network host \
+                          --user "$(id -u):$(id -g)" \
+                          -e SONAR_HOST_URL -e SONAR_TOKEN \
+                          -v "$WORKSPACE:$WORKSPACE" \
+                          -w "$WORKSPACE/$THU_MUC" \
+                          "$SCANNER_IMAGE" \
+                          -Dsonar.projectVersion="$TAG" \
+                          -Dsonar.qualitygate.wait=true \
+                          -Dsonar.qualitygate.timeout=300
+                    '''
+                }
+            }
+        }
+
+        stage('Build Docker image') {
+            steps {
+                sh '''
+                    for dv in san-pham don-hang cong-vao; do
+                      docker build --pull \
+                        --label "org.opencontainers.image.revision=$GIT_COMMIT" \
+                        -t "$REGISTRY/$dv:$TAG" \
+                        "$THU_MUC/services/$dv"
+                    done
+                '''
+            }
+        }
+
+        stage('Trivy') {
+            parallel {
+                stage('Quet image') {
+                    steps {
+                        sh 'bash "$SCRIPTS/quet_trivy.sh" image'
+                    }
+                }
+                stage('Quet ma nguon va cau hinh') {
+                    steps {
+                        sh 'bash "$SCRIPTS/quet_trivy.sh" ma-nguon'
+                    }
+                }
+            }
+        }
+
+        stage('Day image len registry') {
+            steps {
+                sh '''
+                    for dv in san-pham don-hang cong-vao; do
+                      docker push "$REGISTRY/$dv:$TAG"
+                    done
+                '''
+            }
+        }
+
+        stage('Trien khai len Kubernetes') {
+            steps {
+                sh 'bash "$SCRIPTS/trien_khai_k8s.sh"'
+            }
+        }
+
+        stage('Kiem thu sau trien khai') {
+            steps {
+                sh 'bash "$SCRIPTS/kiem_thu_sau_trien_khai.sh"'
+            }
+        }
+    }
+
+    post {
+        always {
+            archiveArtifacts artifacts: 'cau3-microservices/bao-cao/**', allowEmptyArchive: true
+        }
+        success {
+            echo "Da trien khai ban ${env.TAG}. Mo ung dung tai cong 30080 cua may chu."
+        }
+        failure {
+            echo 'Pipeline that bai. Xem stage bi do va log o tren.'
+        }
+    }
+}

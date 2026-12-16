@@ -1,0 +1,48 @@
+name: nt548-cicd
+
+services:
+  jenkins:
+    build: .
+    image: nt548/jenkins:lts
+    container_name: jenkins
+    network_mode: host
+    group_add:
+      - "${DOCKER_GID:?Thieu DOCKER_GID trong .env}"
+    environment:
+      JENKINS_ADMIN_PASSWORD: "${JENKINS_ADMIN_PASSWORD:?Thieu JENKINS_ADMIN_PASSWORD trong .env}"
+      SONAR_TOKEN: "${SONAR_TOKEN:?Thieu SONAR_TOKEN trong .env}"
+      REPO_URL: "${REPO_URL:?Thieu REPO_URL trong .env}"
+      JENKINS_URL: "${JENKINS_URL:-http://localhost:8080/}"
+      KUBECONFIG: /etc/nt548/kubeconfig
+    volumes:
+      - /var/jenkins_home:/var/jenkins_home
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /etc/nt548/kubeconfig:/etc/nt548/kubeconfig:ro
+      - /usr/local/bin/k3s:/usr/local/bin/kubectl:ro
+    restart: unless-stopped
+
+  sonarqube:
+    image: sonarqube:community
+    container_name: sonarqube
+    ports:
+      - "9000:9000"
+    volumes:
+      - sonarqube_data:/opt/sonarqube/data
+      - sonarqube_extensions:/opt/sonarqube/extensions
+      - sonarqube_logs:/opt/sonarqube/logs
+    restart: unless-stopped
+
+  registry:
+    image: registry:2
+    container_name: registry
+    ports:
+      - "127.0.0.1:5000:5000"
+    volumes:
+      - registry_data:/var/lib/registry
+    restart: unless-stopped
+
+volumes:
+  sonarqube_data:
+  sonarqube_extensions:
+  sonarqube_logs:
+  registry_data:

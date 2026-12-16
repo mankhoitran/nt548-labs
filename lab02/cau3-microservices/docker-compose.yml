@@ -1,0 +1,42 @@
+services:
+  san-pham:
+    build: services/san-pham
+    image: nt548/san-pham:local
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  don-hang:
+    build: services/don-hang
+    image: nt548/don-hang:local
+    environment:
+      SAN_PHAM_URL: http://san-pham:8000
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    depends_on:
+      - san-pham
+
+  cong-vao:
+    build: services/cong-vao
+    image: nt548/cong-vao:local
+    ports:
+      - "8088:8080"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    depends_on:
+      - san-pham
+      - don-hang

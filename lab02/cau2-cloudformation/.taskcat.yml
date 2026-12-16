@@ -1,0 +1,16 @@
+project:
+  name: nt548-lab02-cfn
+  regions:
+    - us-east-1
+  parameters:
+    KeyName: vockey
+    MyIpCidr: 203.0.113.10/32
+    IamInstanceProfile: LabInstanceProfile
+    KhoaDefaultSg: "true"
+    LambdaRoleName: LabRole
+
+tests:
+  trien-khai-day-du:
+    template: build/main.packaged.yaml
+    parameters:
+      TenDuAn: nt548-tcat

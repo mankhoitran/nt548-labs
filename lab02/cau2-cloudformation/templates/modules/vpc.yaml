@@ -1,0 +1,147 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  NT548 BTTH02 Cau 2 - Module VPC: VPC, public subnet, private subnet, Internet Gateway
+  va khoa Default Security Group (go het rule bang custom resource).
+
+Parameters:
+  TenDuAn:
+    Type: String
+    Description: Tien to dat ten cho tai nguyen
+  VpcCidr:
+    Type: String
+    Description: Dai dia chi cua VPC
+    AllowedPattern: ^(\d{1,3}\.){3}\d{1,3}/\d{1,2}$
+  PublicSubnetCidr:
+    Type: String
+    Description: Dai dia chi cua public subnet
+    AllowedPattern: ^(\d{1,3}\.){3}\d{1,3}/\d{1,2}$
+  PrivateSubnetCidr:
+    Type: String
+    Description: Dai dia chi cua private subnet
+    AllowedPattern: ^(\d{1,3}\.){3}\d{1,3}/\d{1,2}$
+  AvailabilityZone:
+    Type: String
+    Description: Availability Zone dat ca hai subnet
+  KhoaDefaultSg:
+    Type: String
+    Description: true = go het rule cua Default Security Group
+    AllowedValues:
+      - "true"
+      - "false"
+    Default: "true"
+  LambdaRoleName:
+    Type: String
+    Description: IAM role co san cho Lambda (Learner Lab dung LabRole)
+    Default: LabRole
+
+Conditions:
+  CoKhoaDefaultSg: !Equals [!Ref KhoaDefaultSg, "true"]
+
+Resources:
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCidr
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: !Sub ${TenDuAn}-vpc
+
+  PublicSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: !Ref PublicSubnetCidr
+      AvailabilityZone: !Ref AvailabilityZone
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub ${TenDuAn}-public-subnet
+
+  PrivateSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: !Ref PrivateSubnetCidr
+      AvailabilityZone: !Ref AvailabilityZone
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub ${TenDuAn}-private-subnet
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub ${TenDuAn}-igw
+
+  InternetGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+
+  KhoaDefaultSgFunction:
+    Type: AWS::Lambda::Function
+    Condition: CoKhoaDefaultSg
+    Properties:
+      Description: Go het rule inbound va outbound cua Default Security Group
+      Runtime: python3.12
+      Handler: index.handler
+      Timeout: 60
+      Role: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${LambdaRoleName}
+      Code:
+        ZipFile: |
+          import boto3
+          import cfnresponse
+
+
+          def handler(event, context):
+              try:
+                  if event["RequestType"] in ("Create", "Update"):
+                      ec2 = boto3.client("ec2")
+                      ma_sg = event["ResourceProperties"]["SecurityGroupId"]
+                      cac_rule = ec2.describe_security_group_rules(
+                          Filters=[{"Name": "group-id", "Values": [ma_sg]}]
+                      )["SecurityGroupRules"]
+                      rule_vao = [r["SecurityGroupRuleId"] for r in cac_rule if not r["IsEgress"]]
+                      rule_ra = [r["SecurityGroupRuleId"] for r in cac_rule if r["IsEgress"]]
+                      if rule_vao:
+                          ec2.revoke_security_group_ingress(GroupId=ma_sg, SecurityGroupRuleIds=rule_vao)
+                      if rule_ra:
+                          ec2.revoke_security_group_egress(GroupId=ma_sg, SecurityGroupRuleIds=rule_ra)
+                  cfnresponse.send(event, context, cfnresponse.SUCCESS, {})
+              except Exception as loi:
+                  cfnresponse.send(event, context, cfnresponse.FAILED, {"Loi": str(loi)})
+      Tags:
+        - Key: Name
+          Value: !Sub ${TenDuAn}-khoa-default-sg
+
+  KhoaDefaultSgCustom:
+    Type: Custom::KhoaDefaultSg
+    Condition: CoKhoaDefaultSg
+    Properties:
+      ServiceToken: !GetAtt KhoaDefaultSgFunction.Arn
+      SecurityGroupId: !GetAtt Vpc.DefaultSecurityGroup
+
+Outputs:
+  VpcId:
+    Description: ID cua VPC
+    Value: !Ref Vpc
+  VpcCidr:
+    Description: Dai dia chi cua VPC
+    Value: !GetAtt Vpc.CidrBlock
+  PublicSubnetId:
+    Description: ID cua public subnet
+    Value: !Ref PublicSubnet
+  PrivateSubnetId:
+    Description: ID cua private subnet
+    Value: !Ref PrivateSubnet
+  InternetGatewayId:
+    Description: ID cua Internet Gateway
+    Value: !Ref InternetGateway
+  DefaultSgId:
+    Description: ID cua Default Security Group cua VPC
+    Value: !GetAtt Vpc.DefaultSecurityGroup
